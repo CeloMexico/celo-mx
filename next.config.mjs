@@ -22,6 +22,30 @@ const nextConfig = {
         port: '',
         pathname: '/**',
       },
+      {
+        protocol: 'https',
+        hostname: 'example.com',
+        port: '',
+        pathname: '/**',
+      },
+      {
+        protocol: 'https',
+        hostname: 'images.unsplash.com',
+        port: '',
+        pathname: '/**',
+      },
+      {
+        protocol: 'https',
+        hostname: 'via.placeholder.com',
+        port: '',
+        pathname: '/**',
+      },
+      {
+        protocol: 'https',
+        hostname: 'tgjqcddmqtaceidmafyn.supabase.co',
+        port: '',
+        pathname: '/storage/v1/object/public/**',
+      },
     ],
   },
   // Simplified webpack config for Next.js 15
@@ -35,6 +59,20 @@ const nextConfig = {
       };
     }
     
+    // Ignore React Native dependencies in web build
+    config.resolve.alias = {
+      ...config.resolve.alias,
+      '@react-native-async-storage/async-storage': false,
+      'react-native': false,
+    };
+    
+    // Ignore React Native modules from being processed
+    config.externals = config.externals || [];
+    config.externals.push({
+      '@react-native-async-storage/async-storage': 'commonjs @react-native-async-storage/async-storage',
+      'react-native': 'commonjs react-native',
+    });
+    
     return config;
   },
   // Ensure proper client/server component handling
@@ -42,6 +80,5 @@ const nextConfig = {
 };
 
 export default nextConfig;
-
 
 
