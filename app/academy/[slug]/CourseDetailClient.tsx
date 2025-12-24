@@ -1,54 +1,166 @@
 "use client";
 
-import { useState } from "react";
-import { motion } from "framer-motion";
-import { Check, Play, Star, Users, Clock, Share2, Heart } from "lucide-react";
+import { useState, useEffect } from "react";
+import { Check, Play } from "lucide-react";
 import { CourseHeader } from "@/components/academy/CourseHeader";
 import { CourseCurriculum } from "@/components/academy/CourseCurriculum";
-import { EnrollPanel } from "@/components/academy/EnrollPanel";
-import CourseProgress from "@/components/academy/CourseProgress";
 import { Course } from "@/components/academy/types";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { getYouTubeVideoId, getYouTubeThumbnail, getYouTubeEmbedUrl } from "@/lib/youtube";
+import { getYouTubeVideoId, getYouTubeThumbnail, getYouTubeEmbedFromUrl } from "@/lib/youtube";
+import dynamic from "next/dynamic";
+import { useAuth } from "@/hooks/useAuth";
+import { EnrollmentProvider, useEnrollment } from '@/lib/contexts/EnrollmentContext';
+import { CourseProgressDashboard } from '@/components/academy/CourseProgressDashboard';
+import { CourseReviews } from '@/components/academy/CourseReviews';
+import { useHasCompletedModule } from '@/lib/hooks/useModuleCompletion';
+import { getCourseTokenId } from '@/lib/courseToken';
+import { useSmartAccount } from '@/lib/contexts/ZeroDevSmartWalletProvider';
+
+// Dynamically import the Web3 enrollment panel to avoid SSR issues
+const Web3EnrollPanel = dynamic(
+  () => import('./Web3EnrollPanel'),
+  { 
+    ssr: false,
+    loading: () => (
+      <div className="space-y-6">
+        <div className="h-48 bg-muted animate-pulse rounded-lg" />
+        <div className="h-32 bg-muted animate-pulse rounded-lg" />
+      </div>
+    )
+  }
+);
 
 interface CourseDetailClientProps {
   course: Course;
 }
 
-export function CourseDetailClient({ course }: CourseDetailClientProps) {
-  const [isWishlisted, setIsWishlisted] = useState(false);
+// Inner component that uses enrollment context
+function CourseDetailInner({ course }: CourseDetailClientProps) {
   const [showVideoModal, setShowVideoModal] = useState(false);
+  const [learnersCount, setLearnersCount] = useState<number | null>(null);
+  const [reviewStats, setReviewStats] = useState<{ average: number | null; count: number }>({ average: null, count: 0 });
+  const enrollment = useEnrollment();
+  const { user } = useAuth();
 
-  const handleEnroll = (course: Course) => {
-    console.log("Enrolling in course:", course.title);
-    alert("¡La función de inscripción estará disponible pronto! Se integrará con la wallet Privy y rampas de pago.");
-  };
-
-  const handleWishlist = () => {
-    setIsWishlisted(!isWishlisted);
-  };
-
-  const handleShare = () => {
-    if (navigator.share) {
-      navigator.share({
-        title: course.title,
-        text: course.subtitle,
-        url: window.location.href,
-      });
-    } else {
-      navigator.clipboard.writeText(window.location.href);
+  // Fetch live enrollment count
+  useEffect(() => {
+    let aborted = false;
+    async function loadCount() {
+      try {
+        const res = await fetch(`/api/courses/${course.slug}/enrollment-count`, { cache: 'no-store' });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (!aborted && typeof data.count === 'number') setLearnersCount(data.count);
+      } catch (error) {
+        console.error('[COURSE DETAIL] Error loading enrollment count:', error);
+      }
     }
+    loadCount();
+    return () => { aborted = true };
+
+  }, [course.slug, enrollment.enrollmentSuccess]);
+  
+  // Fetch review stats
+  useEffect(() => {
+    let aborted = false;
+    async function loadReviews() {
+      try {
+        const res = await fetch(`/api/courses/${course.slug}/reviews`, { cache: 'no-store' });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (!aborted) {
+          setReviewStats({ average: data.average, count: data.count });
+        }
+      } catch (error) {
+        console.error('[COURSE DETAIL] Error loading reviews:', error);
+      }
+    }
+    loadReviews();
+    return () => { aborted = true };
+  }, [course.slug]);
+  
+  const isEnrolled = enrollment.hasBadge || enrollment.hasClaimed || enrollment.enrollmentSuccess || enrollment.serverHasAccess;
+  const courseWithCount: Course = { 
+    ...course, 
+    learners: learnersCount ?? course.learners,
+    rating: reviewStats.average ?? course.rating,
+    ratingCount: reviewStats.count ?? course.ratingCount,
   };
+  
+  // Check on-chain completion for all modules - check BOTH wallet and smart account
+  const tokenId = getCourseTokenId(course.slug, course.id);
+  const enrollmentUserAddress = enrollment.userAddress;
+  const { smartAccountAddress } = useSmartAccount();
+  
+  // Check wallet address
+  const wallet_module0 = useHasCompletedModule(enrollmentUserAddress, tokenId, 0);
+  const wallet_module1 = useHasCompletedModule(enrollmentUserAddress, tokenId, 1);
+  const wallet_module2 = useHasCompletedModule(enrollmentUserAddress, tokenId, 2);
+  const wallet_module3 = useHasCompletedModule(enrollmentUserAddress, tokenId, 3);
+  
+  // Check smart account address
+  const smart_module0 = useHasCompletedModule(smartAccountAddress || undefined, tokenId, 0);
+  const smart_module1 = useHasCompletedModule(smartAccountAddress || undefined, tokenId, 1);
+  const smart_module2 = useHasCompletedModule(smartAccountAddress || undefined, tokenId, 2);
+  const smart_module3 = useHasCompletedModule(smartAccountAddress || undefined, tokenId, 3);
+  
+  const isLoadingCompletion = wallet_module0.isLoading || wallet_module1.isLoading || wallet_module2.isLoading || wallet_module3.isLoading ||
+                               smart_module0.isLoading || smart_module1.isLoading || smart_module2.isLoading || smart_module3.isLoading;
+  
+  // Module is completed if EITHER wallet OR smart account has completed it
+  const moduleCompletionStatus = [
+    wallet_module0.data || smart_module0.data || false,
+    wallet_module1.data || smart_module1.data || false,
+    wallet_module2.data || smart_module2.data || false,
+    wallet_module3.data || smart_module3.data || false,
+  ].slice(0, course.modules.length);
+  
+  const completedModules = moduleCompletionStatus.filter(Boolean).length;
+  const onChainCompletion = course.modules.length > 0 ? Math.round((completedModules / course.modules.length) * 100) : 0;
+  const hasCompletedOnChain = onChainCompletion === 100;
+  
+  console.log('[ON-CHAIN COMPLETION CHECK]', {
+    enrollmentUserAddress,
+    smartAccountAddress,
+    tokenId: tokenId.toString(),
+    isLoadingCompletion,
+    wallet_modules: [
+      wallet_module0.data,
+      wallet_module1.data,
+      wallet_module2.data,
+      wallet_module3.data,
+    ],
+    smart_modules: [
+      smart_module0.data,
+      smart_module1.data,
+      smart_module2.data,
+      smart_module3.data,
+    ],
+    completedModules,
+    totalModules: course.modules.length,
+    onChainCompletion,
+    hasCompletedOnChain,
+    moduleCompletionStatus,
+  });
+  
+  console.log('[COURSE DETAIL] Enrollment status:', {
+    hasBadge: enrollment.hasBadge,
+    hasClaimed: enrollment.hasClaimed,
+    enrollmentSuccess: enrollment.enrollmentSuccess,
+    serverHasAccess: enrollment.serverHasAccess,
+    isEnrolled,
+    hasCompletedOnChain,
+    user: user ? 'authenticated' : 'not authenticated',
+  });
 
   return (
     <div className="min-h-screen bg-background">
       {/* Hero Section */}
       <div className="border-b">
         <div className="container mx-auto px-4 py-8">
-          <CourseHeader course={course} />
+          <CourseHeader course={courseWithCount} />
         </div>
       </div>
 
@@ -83,11 +195,20 @@ export function CourseDetailClient({ course }: CourseDetailClientProps) {
                         </>
                       );
                     } else {
+                      // No valid YouTube ID; fall back to course cover image if available
                       return (
                         <>
-                          <div className="w-full h-full bg-gradient-to-br from-blue-500 to-purple-600 flex items-center justify-center">
-                            <span className="text-white font-semibold text-2xl text-center px-8">{course.title}</span>
-                          </div>
+                          {course.coverUrl ? (
+                            <img
+                              src={course.coverUrl}
+                              alt={`Imagen de portada de ${course.title}`}
+                              className="w-full h-full object-cover"
+                            />
+                          ) : (
+                            <div className="w-full h-full bg-gradient-to-br from-blue-500 to-purple-600 flex items-center justify-center">
+                              <span className="text-white font-semibold text-2xl text-center px-8">{course.title}</span>
+                            </div>
+                          )}
                           <div className="absolute inset-0 bg-black/20 flex items-center justify-center">
                             <Button
                               size="lg"
@@ -104,9 +225,20 @@ export function CourseDetailClient({ course }: CourseDetailClientProps) {
                   })()}
                 </div>
               ) : (
-                <div className="w-full h-full bg-gradient-to-br from-blue-500 to-purple-600 flex items-center justify-center">
-                  <span className="text-white font-semibold text-2xl text-center px-8">{course.title}</span>
-                </div>
+                // No promo video -> show cover image if present, else gradient fallback
+                <>
+                  {course.coverUrl ? (
+                    <img
+                      src={course.coverUrl}
+                      alt={`Imagen de portada de ${course.title}`}
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <div className="w-full h-full bg-gradient-to-br from-blue-500 to-purple-600 flex items-center justify-center">
+                      <span className="text-white font-semibold text-2xl text-center px-8">{course.title}</span>
+                    </div>
+                  )}
+                </>
               )}
             </div>
 
@@ -143,7 +275,7 @@ export function CourseDetailClient({ course }: CourseDetailClientProps) {
               )}
 
               {/* Course Curriculum */}
-              <CourseCurriculum course={course} />
+              <CourseCurriculum course={course} isEnrolled={isEnrolled} />
 
               {/* Instructor */}
               <div>
@@ -166,18 +298,12 @@ export function CourseDetailClient({ course }: CourseDetailClientProps) {
                 </Card>
               </div>
 
-              {/* Reviews Placeholder */}
-              <div>
-                <h2 className="text-2xl font-bold mb-4">Reseñas</h2>
-                <Card>
-                  <CardContent className="p-6">
-                    <div className="text-center py-8">
-                      <Star className="w-12 h-12 text-muted-foreground mx-auto mb-4" />
-                      <p className="text-muted-foreground">¡Las reseñas y calificaciones estarán disponibles pronto!</p>
-                    </div>
-                  </CardContent>
-                </Card>
-              </div>
+              {/* Reviews */}
+              <CourseReviews
+                courseSlug={course.slug}
+                isEnrolled={isEnrolled}
+                hasCompleted={hasCompletedOnChain}
+              />
             </div>
 
             {/* Mobile: Tabs */}
@@ -223,7 +349,7 @@ export function CourseDetailClient({ course }: CourseDetailClientProps) {
                 </TabsContent>
 
                 <TabsContent value="syllabus" className="mt-6">
-                  <CourseCurriculum course={course} />
+                  <CourseCurriculum course={course} isEnrolled={isEnrolled} />
                 </TabsContent>
 
                 <TabsContent value="instructor" className="mt-6">
@@ -246,14 +372,11 @@ export function CourseDetailClient({ course }: CourseDetailClientProps) {
                 </TabsContent>
 
                 <TabsContent value="reviews" className="mt-6">
-                  <Card>
-                    <CardContent className="p-6">
-                      <div className="text-center py-8">
-                        <Star className="w-12 h-12 text-muted-foreground mx-auto mb-4" />
-                        <p className="text-muted-foreground">Reviews and ratings will be available soon!</p>
-                      </div>
-                    </CardContent>
-                  </Card>
+                  <CourseReviews
+                    courseSlug={course.slug}
+                    isEnrolled={isEnrolled}
+                    hasCompleted={hasCompletedOnChain}
+                  />
                 </TabsContent>
               </Tabs>
             </div>
@@ -262,8 +385,13 @@ export function CourseDetailClient({ course }: CourseDetailClientProps) {
           {/* Sidebar */}
           <div className="lg:col-span-1">
             <div className="lg:sticky lg:top-24 space-y-6">
-              <CourseProgress courseSlug={course.slug} totalModules={course.modules.length} />
-              <EnrollPanel course={course} onEnroll={handleEnroll} />
+              <CourseProgressDashboard
+                courseSlug={course.slug}
+                courseId={course.id}
+                courseTitle={course.title}
+                modules={course.modules}
+              />
+              <Web3EnrollPanel course={courseWithCount} />
             </div>
           </div>
         </div>
@@ -282,32 +410,62 @@ export function CourseDetailClient({ course }: CourseDetailClientProps) {
               ✕
             </Button>
             {(() => {
-              const videoId = getYouTubeVideoId(course.promoVideoUrl);
-              if (videoId) {
+              // Try to build a valid YouTube embed URL
+              const embedUrl = getYouTubeEmbedFromUrl(course.promoVideoUrl);
+              if (embedUrl) {
                 return (
                   <iframe
-                    src={getYouTubeEmbedUrl(videoId)}
+                    src={embedUrl}
                     title={`Video de ${course.title}`}
                     className="w-full h-full"
                     allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
                     allowFullScreen
                   />
                 );
-              } else {
+              }
+
+              // If not YouTube, try to embed the raw URL (e.g., Vimeo or direct mp4 in an iframe)
+              if (course.promoVideoUrl) {
                 return (
-                  <div className="w-full h-full bg-gradient-to-br from-blue-500 to-purple-600 flex items-center justify-center">
-                    <div className="text-center text-white">
-                      <Play className="w-16 h-16 mx-auto mb-4" />
-                      <p className="text-lg">¡Vista previa del video estará disponible pronto!</p>
-                      <p className="text-sm opacity-75">Esto mostrará el video de introducción del curso</p>
-                    </div>
-                  </div>
+                  <iframe
+                    src={course.promoVideoUrl}
+                    title={`Media de ${course.title}`}
+                    className="w-full h-full"
+                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                    allowFullScreen
+                  />
                 );
               }
+
+              // Fallback visual if nothing could be embedded
+              return (
+                <div className="w-full h-full bg-gradient-to-br from-blue-500 to-purple-600 flex items-center justify-center">
+                  <div className="text-center text-white">
+                    <Play className="w-16 h-16 mx-auto mb-4" />
+                    <p className="text-lg">¡Vista previa del video estará disponible pronto!</p>
+                    <p className="text-sm opacity-75">Esto mostrará el video de introducción del curso</p>
+                  </div>
+                </div>
+              );
             })()}
           </div>
         </div>
       )}
     </div>
+  );
+}
+
+// Main export component with enrollment provider
+export function CourseDetailClient({ course }: CourseDetailClientProps) {
+  console.log('[COURSE DETAIL CLIENT] Initializing for course:', course.slug);
+  
+  return (
+    <EnrollmentProvider
+      courseSlug={course.slug}
+      courseId={course.id}
+      serverHasAccess={false} // Course detail page doesn't have server verification
+    >
+      <CourseDetailInner course={course} />
+    </EnrollmentProvider>
   );
 }
